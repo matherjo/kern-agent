@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+build/
+dist/
+*.spec
+*.egg-info/
+.DS_Store
+
+# Never commit credentials or keyring exports
+credentials/
+*.json.bak
