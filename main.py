@@ -35,6 +35,41 @@ def _prompt(label: str, default: str = "", secret: bool = False) -> str:
     return input(f"  {label}{hint}: ").strip() or default
 
 
+def _setup_infisical(set_secret, update_config) -> list[dict]:
+    """Bootstrap sources from Infisical. Returns configured source list."""
+    import json as _json
+    from .infisical import InfisicalClient, bootstrap_sources
+
+    print("\n── Infisical credential bootstrap ───────────────────────────────")
+    print("  Credentials will be pulled automatically. You only enter this once.\n")
+
+    url        = _prompt("Infisical URL", "http://i7-brain.tailb0222e.ts.net:8081")
+    client_id  = _prompt("Machine identity Client ID")
+    client_sec = _prompt("Machine identity Client Secret", secret=True)
+    project_id = _prompt("Project ID")
+
+    client = InfisicalClient(url, client_id, client_sec, project_id)
+    print("  Testing connection...", end=" ", flush=True)
+    if not client.test():
+        print("FAILED")
+        print("  Could not connect to Infisical. Check URL and credentials.")
+        return []
+    print("OK")
+
+    # Store identity in keychain — single entry, everything else derives from it
+    set_secret("infisical_identity", _json.dumps({
+        "url": url, "client_id": client_id,
+        "client_secret": client_sec, "project_id": project_id,
+    }))
+    print("  Identity stored in OS keychain.")
+
+    sources, found = bootstrap_sources(client)
+    print(f"  {found} source(s) configured from Infisical.")
+    if sources:
+        update_config(sources=sources)
+    return sources
+
+
 def cmd_setup(_args):
     from .config import (
         set_secret, get_secret, load_config, save_config,
@@ -68,63 +103,137 @@ def cmd_setup(_args):
     ingest_url = _prompt("Ingest URL", cfg.get("ingest_url", "https://ingest.kernai.org/v1/ingest"))
     update_config(ingest_url=ingest_url)
 
-    # Data sources
-    sources = []
+    # Sources — Infisical bootstrap (preferred) or manual
     print("\n── Data sources ─────────────────────────────────────────────────")
-    print("  Available: imap_email, gcal")
-    print("  (Press Enter with no input to finish adding sources)\n")
+    use_infisical = _prompt("Pull credentials from Infisical? (Y/n)", "Y").lower()
+    sources = []
 
-    while True:
-        stype = _prompt("Source type (or Enter to finish)").strip().lower()
-        if not stype:
-            break
-        if stype not in ("imap_email", "gcal"):
-            print(f"  Unknown source type '{stype}'")
-            continue
+    if use_infisical != "n":
+        sources = _setup_infisical(set_secret, update_config)
+        if not sources:
+            print("  Falling back to manual source entry.")
+            use_infisical = "n"
 
-        label = _prompt("Label for this source (e.g. 'Gmail work')", stype)
-
-        if stype == "imap_email":
-            host       = _prompt("IMAP host", "imap.gmail.com")
-            port       = _prompt("IMAP port", "993")
-            username   = _prompt("Email address")
-            secret_key = f"imap_{username.replace('@','_').replace('.','_')}"
-            password   = _prompt("App password (Google: myaccount.google.com/apppasswords)", secret=True)
-            set_secret(secret_key, password)
-            print(f"  Password stored as keyring key '{secret_key}'")
-            sources.append({
-                "type": "imap_email", "label": label,
-                "host": host, "port": int(port),
-                "username": username, "secret_key": secret_key,
-                "folders": ["INBOX"], "max_age_days": 90,
-            })
-
-        elif stype == "gcal":
-            username   = _prompt("Google account email")
-            secret_key = f"gcal_{username.replace('@','_').replace('.','_')}"
-            password   = _prompt("App password", secret=True)
-            set_secret(secret_key, password)
-            print(f"  Password stored as keyring key '{secret_key}'")
-            sources.append({
-                "type": "gcal", "label": label,
-                "username": username, "secret_key": secret_key,
-                "max_age_days": 90,
-            })
+    if use_infisical == "n":
+        print("  Available: imap_email, local_files, gcal")
+        print("  (Press Enter with no input to finish)\n")
+        while True:
+            stype = _prompt("Source type (or Enter to finish)").strip().lower()
+            if not stype:
+                break
+            if stype not in ("imap_email", "gcal", "local_files"):
+                print(f"  Unknown source type '{stype}'")
+                continue
+            label = _prompt("Label", stype)
+            if stype == "imap_email":
+                host       = _prompt("IMAP host", "imap.gmail.com")
+                port       = _prompt("IMAP port", "993")
+                username   = _prompt("Email address")
+                secret_key = f"imap_{username.replace('@','_').replace('.','_')}"
+                password   = _prompt("App password", secret=True)
+                set_secret(secret_key, password)
+                sources.append({
+                    "type": "imap_email", "label": label,
+                    "host": host, "port": int(port),
+                    "username": username, "secret_key": secret_key,
+                    "folders": ["INBOX"], "max_age_days": 90,
+                })
+            elif stype == "local_files":
+                path = _prompt("Directory path (e.g. ~/Documents/Vault)")
+                exts = _prompt("Extensions (comma-separated)", ".md,.txt")
+                ext_list = [e.strip() for e in exts.split(",") if e.strip()]
+                sources.append({
+                    "type": "local_files", "label": label,
+                    "path": path,
+                    "extensions": ext_list,
+                    "follow_symlinks": False,
+                    "max_file_kb": 500,
+                })
+            elif stype == "gcal":
+                print()
+                print("  Google Calendar uses OAuth2 — you need a client_id, client_secret,")
+                print("  and refresh_token from a Google Cloud OAuth app.")
+                print("  See: https://developers.google.com/calendar/api/quickstart/python")
+                print("  Once you have these, enter them below.")
+                print()
+                username      = _prompt("Google account email")
+                client_id     = _prompt("OAuth client_id")
+                client_secret = _prompt("OAuth client_secret", secret=True)
+                refresh_token = _prompt("OAuth refresh_token", secret=True)
+                secret_key    = f"gcal_oauth_{username.replace('@','_').replace('.','_')}"
+                import json as _json_gcal
+                creds = _json_gcal.dumps({
+                    "client_id":     client_id,
+                    "client_secret": client_secret,
+                    "refresh_token": refresh_token,
+                    "token_uri":     "https://oauth2.googleapis.com/token",
+                })
+                set_secret(secret_key, creds)
+                sources.append({
+                    "type": "gcal", "label": label,
+                    "secret_key": secret_key,
+                    "look_ahead_days": 30,
+                    "max_age_days": 90,
+                })
+        if sources:
+            update_config(sources=sources)
 
     if not sources:
-        print("\n  WARNING: No sources configured. Run 'kern-agent sources' to add them later.")
-    else:
-        update_config(sources=sources)
-        print(f"\n  {len(sources)} source(s) configured.")
+        print("\n  WARNING: No sources configured. Run 'kern-agent setup' again to add them.")
 
-    # Ollama check
-    print("\n── Ollama check ─────────────────────────────────────────────────")
-    embedder = OllamaEmbedder(cfg["ollama_url"], cfg["embed_model"])
-    if embedder.is_available():
-        print(f"  Ollama ready — model '{cfg['embed_model']}' found.")
+    # Embedding provider
+    print("\n── Embedding provider ───────────────────────────────────────────")
+    print("  kern     — KERN managed, no extra account needed (Recommended)")
+    print("  ollama   — local, free, private (slow on CPU)")
+    print("  together — direct Together AI account (~$0.008/1M tokens)")
+    print("  openai   — direct OpenAI account (~$0.02/1M tokens)")
+    embed_provider = _prompt("Provider", cfg.get("embed_provider", "kern")).lower()
+    if embed_provider not in ("kern", "together", "ollama", "openai", "voyage"):
+        embed_provider = "kern"
+    update_config(embed_provider=embed_provider)
+
+    if embed_provider == "kern":
+        print("  KERN proxy selected — embedding handled server-side, no extra setup needed.")
+    elif embed_provider == "together":
+        existing_key = get_secret("together_api_key")
+        if existing_key:
+            print(f"  Together key already set (ends ...{existing_key[-6:]})")
+            if _prompt("Replace? (y/N)", "N").lower() == "y":
+                existing_key = None
+        if not existing_key:
+            key = _prompt("Together AI API key (tgp_...)", secret=True)
+            if key:
+                set_secret("together_api_key", key)
+                print("  Together key stored in OS keychain.")
+    elif embed_provider == "openai":
+        existing_key = get_secret("openai_api_key")
+        if existing_key:
+            print(f"  OpenAI key already set (ends ...{existing_key[-6:]})")
+            if _prompt("Replace? (y/N)", "N").lower() == "y":
+                existing_key = None
+        if not existing_key:
+            key = _prompt("OpenAI API key (sk-...)", secret=True)
+            if key:
+                set_secret("openai_api_key", key)
+                print("  OpenAI key stored in OS keychain.")
+    elif embed_provider == "voyage":
+        existing_key = get_secret("voyage_api_key")
+        if existing_key:
+            print(f"  Voyage key already set (ends ...{existing_key[-6:]})")
+            if _prompt("Replace? (y/N)", "N").lower() == "y":
+                existing_key = None
+        if not existing_key:
+            key = _prompt("Voyage API key (pa-...)", secret=True)
+            if key:
+                set_secret("voyage_api_key", key)
+                print("  Voyage key stored in OS keychain.")
     else:
-        print(f"  WARNING: Ollama not found at {cfg['ollama_url']}.")
-        print("  Install from https://ollama.ai and run: ollama pull nomic-embed-text")
+        embedder = OllamaEmbedder(cfg["ollama_url"], cfg["embed_model"])
+        if embedder.is_available():
+            print(f"  Ollama ready — model '{cfg['embed_model']}' found.")
+        else:
+            print(f"  WARNING: Ollama not found at {cfg['ollama_url']}.")
+            print("  Install from https://ollama.ai and run: ollama pull nomic-embed-text")
 
     # Service install
     print("\n── Service install ──────────────────────────────────────────────")
@@ -264,6 +373,131 @@ def cmd_update(_args):
         print(f"\n  Up to date. ({__version__} >= {min_required})")
 
 
+# ── discover ──────────────────────────────────────────────────────────────────
+
+def cmd_discover(_args):
+    from .config import load_config, get_secret
+    from .discover import run_discovery, print_discovery
+
+    cfg = load_config()
+    result = run_discovery(cfg, get_secret)
+    print_discovery(result)
+
+    # Offer to add unconfigured sources (only if running interactively)
+    unconfigured = result.get("unconfigured", [])
+    if unconfigured and sys.stdin.isatty():
+        for src in unconfigured:
+            try:
+                ans = _prompt(f"Add {src['name']} ({src['items']:,} files)? (Y/n)", "Y").lower()
+            except EOFError:
+                break
+            if ans != "n":
+                _add_local_files_source(src["name"], src["path"])
+
+
+def _add_local_files_source(label: str, path: str):
+    from .config import load_config, update_config
+    cfg = load_config()
+    sources = cfg.get("sources", [])
+    # Avoid duplicate paths
+    existing_paths = {s.get("path", "") for s in sources if s.get("type") == "local_files"}
+    resolved = str(__import__("pathlib").Path(path).expanduser().resolve())
+    if resolved in existing_paths:
+        print(f"  Already configured: {resolved}")
+        return
+    sources.append({
+        "type":            "local_files",
+        "label":           label.lower().replace(" ", "_"),
+        "path":            path,
+        "extensions":      [".md", ".txt", ".pdf", ".docx", ".csv", ".html"],
+        "follow_symlinks": False,
+        "max_file_kb":     500,
+    })
+    update_config(sources=sources)
+    print(f"  Added: {label} ({path})")
+
+
+# ── add-source ────────────────────────────────────────────────────────────────
+
+def cmd_add_source(_args):
+    """Interactively add a new source to the agent config."""
+    from .config import load_config, update_config, set_secret
+
+    print("\n── Add Data Source ──────────────────────────────────────────────")
+
+    # Auto-detect available cloud drives first
+    from .discover import _CLOUD_DRIVES, _count_files
+    from .config import load_config as _load
+    cfg = _load()
+    existing_paths = {
+        str(__import__("pathlib").Path(s.get("path", "")).expanduser().resolve())
+        for s in cfg.get("sources", []) if s.get("type") == "local_files"
+    }
+
+    detected: list[tuple[str, str]] = []
+    for _id, name, candidates in _CLOUD_DRIVES:
+        for c in candidates:
+            if c.exists() and str(c.resolve()) not in existing_paths:
+                count = _count_files(c)
+                detected.append((name, str(c)))
+                print(f"  Detected: {name} ({count:,} files) → {c}")
+                break
+
+    print()
+    stype = _prompt("Source type (imap_email / local_files / gcal)").strip().lower()
+    if not stype:
+        return
+
+    label = _prompt("Label", stype)
+    if stype == "local_files":
+        if detected:
+            print("  Detected paths above. Enter one of them or a custom path.")
+        path = _prompt("Directory path")
+        exts = _prompt("Extensions", ".md,.txt,.pdf,.docx,.csv,.html")
+        ext_list = [e.strip() for e in exts.split(",") if e.strip()]
+        _add_local_files_source(label, path)
+
+    elif stype == "imap_email":
+        host     = _prompt("IMAP host", "imap.gmail.com")
+        port     = _prompt("IMAP port", "993")
+        username = _prompt("Email address")
+        secret_key = f"imap_{username.replace('@','_').replace('.','_')}"
+        password = _prompt("App password", secret=True)
+        set_secret(secret_key, password)
+        sources = cfg.get("sources", [])
+        sources.append({
+            "type": "imap_email", "label": label,
+            "host": host, "port": int(port),
+            "username": username, "secret_key": secret_key,
+            "folders": ["INBOX"], "max_age_days": 90,
+        })
+        update_config(sources=sources)
+        print(f"  Added: email / {username}")
+
+    elif stype == "gcal":
+        username      = _prompt("Google account email")
+        client_id     = _prompt("OAuth client_id")
+        client_secret = _prompt("OAuth client_secret", secret=True)
+        refresh_token = _prompt("OAuth refresh_token", secret=True)
+        secret_key    = f"gcal_oauth_{username.replace('@','_').replace('.','_')}"
+        import json as _j
+        creds = _j.dumps({
+            "client_id": client_id, "client_secret": client_secret,
+            "refresh_token": refresh_token,
+            "token_uri": "https://oauth2.googleapis.com/token",
+        })
+        set_secret(secret_key, creds)
+        sources = cfg.get("sources", [])
+        sources.append({
+            "type": "gcal", "label": label, "secret_key": secret_key,
+            "look_ahead_days": 30, "max_age_days": 90,
+        })
+        update_config(sources=sources)
+        print(f"  Added: Google Calendar for {username}")
+    else:
+        print(f"  Unknown type: {stype}")
+
+
 # ── uninstall ─────────────────────────────────────────────────────────────────
 
 def cmd_uninstall(_args):
@@ -288,26 +522,30 @@ def main():
         description="KERN Local Agent",
     )
     sub = parser.add_subparsers(dest="command")
-    sub.add_parser("setup",     help="First-run interactive setup")
-    sub.add_parser("sync",      help="Run one sync cycle and exit")
-    sub.add_parser("run",       help="Run daemon loop (used by OS service)")
-    sub.add_parser("status",    help="Show agent status")
-    sub.add_parser("sources",   help="List configured data sources")
-    sub.add_parser("version",   help="Print agent version")
-    sub.add_parser("update",    help="Check for agent updates")
-    sub.add_parser("uninstall", help="Remove service and credentials")
+    sub.add_parser("setup",      help="First-run interactive setup")
+    sub.add_parser("sync",       help="Run one sync cycle and exit")
+    sub.add_parser("run",        help="Run daemon loop (used by OS service)")
+    sub.add_parser("status",     help="Show agent status")
+    sub.add_parser("sources",    help="List configured data sources")
+    sub.add_parser("discover",   help="Scan sources and detect unconfigured cloud drives")
+    sub.add_parser("add-source", help="Add a new data source interactively")
+    sub.add_parser("version",    help="Print agent version")
+    sub.add_parser("update",     help="Check for agent updates")
+    sub.add_parser("uninstall",  help="Remove service and credentials")
 
     args = parser.parse_args()
 
     commands = {
-        "setup":     cmd_setup,
-        "sync":      cmd_sync,
-        "run":       cmd_run,
-        "status":    cmd_status,
-        "sources":   cmd_sources,
-        "version":   cmd_version,
-        "update":    cmd_update,
-        "uninstall": cmd_uninstall,
+        "setup":      cmd_setup,
+        "sync":       cmd_sync,
+        "run":        cmd_run,
+        "status":     cmd_status,
+        "sources":    cmd_sources,
+        "discover":   cmd_discover,
+        "add-source": cmd_add_source,
+        "version":    cmd_version,
+        "update":     cmd_update,
+        "uninstall":  cmd_uninstall,
     }
 
     if args.command not in commands:

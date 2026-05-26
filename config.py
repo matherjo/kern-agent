@@ -42,14 +42,16 @@ def _state_path() -> Path:
 # ── Non-secret config ─────────────────────────────────────────────────────────
 
 _DEFAULTS: dict[str, Any] = {
-    "ingest_url":    "https://ingest.kernai.org/v1/ingest",
-    "api_url":       "https://app.kernai.org",
-    "ollama_url":    "http://localhost:11434",
-    "embed_model":   "nomic-embed-text",
-    "sync_interval": 3600,          # seconds between sync cycles
-    "chunk_size":    400,           # words per chunk
-    "chunk_overlap": 50,
-    "sources":       [],            # list of source config dicts
+    "ingest_url":     "https://ingest.kernai.org/v1/ingest",
+    "api_url":        "https://app.kernai.org",
+    "api_key":        "",           # KERN API key for progress reporting
+    "embed_provider": "kern",       # kern (proxy) | together | openai | voyage | ollama
+    "ollama_url":     "http://localhost:11434",
+    "embed_model":    "nomic-embed-text",
+    "sync_interval":  3600,         # seconds between sync cycles
+    "chunk_size":     150,          # words per chunk (capped by Together AI 512-token limit)
+    "chunk_overlap":  20,
+    "sources":        [],           # list of source config dicts
 }
 
 
