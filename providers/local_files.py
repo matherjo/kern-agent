@@ -1,11 +1,5 @@
 """
-Local files provider — indexes .md and .txt files from a directory.
-
-Ported logic from kern_lib.py (SKIP_ENTIRELY, content_hash) upgraded with:
-  - Per-chunk embedding instead of one vector per file (far better search recall)
-  - State tracking in state.json — skips files whose content hash is unchanged
-  - YAML frontmatter stripped before chunking, used for title/tags metadata
-  - No direct DB connection — pushes via ingest-api like all other providers
+Local files provider — indexes text, markdown, PDF, and DOCX files from a directory.
 
 Config keys (sources[] entry in config.json):
   path        — absolute path to directory to index
@@ -27,13 +21,13 @@ from ..ingest import Chunk
 
 log = logging.getLogger("kern.local_files")
 
-# Ported verbatim from kern_lib.py — binary/media types to skip entirely
 _SKIP_EXT = {
     ".jpg", ".jpeg", ".png", ".gif", ".heic", ".heif", ".webp", ".bmp", ".tiff", ".tif",
     ".mp4", ".mov", ".avi", ".mkv", ".mp3", ".wav", ".aac", ".m4a",
     ".gz", ".tar", ".rar", ".7z", ".zip", ".exe", ".dmg", ".pkg", ".iso",
     ".psd", ".ai", ".sketch", ".fig", ".xcf",
     ".pyc", ".pyo", ".class", ".o", ".so", ".dylib", ".dll",
+    ".pages", ".numbers", ".key",  # Apple containers — not plain text
 }
 
 _FRONTMATTER_RE = re.compile(r"^---\s*\n.*?\n---\s*\n", re.DOTALL)
@@ -42,6 +36,55 @@ _FRONTMATTER_KEY_RE = re.compile(r"^(\w[\w\s]*):\s*(.+)$", re.MULTILINE)
 _DEFAULT_EXTENSIONS = [".md", ".txt"]
 _DEFAULT_MAX_KB     = 500
 _SKIP_DIRS          = {".git", ".venv", "__pycache__", "node_modules", ".obsidian"}
+
+
+def _read_file(p: Path) -> str | None:
+    """Extract plain text from a file, dispatching on extension."""
+    ext = p.suffix.lower()
+
+    if ext in (".md", ".txt", ".csv"):
+        try:
+            return p.read_text(encoding="utf-8", errors="replace")
+        except Exception as e:
+            log.warning("Cannot read %s: %s", p, e)
+            return None
+
+    if ext == ".pdf":
+        try:
+            import pdfplumber  # type: ignore
+            pages: list[str] = []
+            with pdfplumber.open(p) as pdf:
+                for page in pdf.pages:
+                    t = page.extract_text()
+                    if t:
+                        pages.append(t)
+            return "\n\n".join(pages) if pages else None
+        except ImportError:
+            log.warning("pdfplumber not installed — skipping %s. Run: pip install pdfplumber", p.name)
+            return None
+        except Exception as e:
+            log.warning("PDF read error %s: %s", p.name, e)
+            return None
+
+    if ext == ".docx":
+        try:
+            from docx import Document  # type: ignore
+            doc = Document(str(p))
+            paras = [para.text for para in doc.paragraphs if para.text.strip()]
+            return "\n\n".join(paras) if paras else None
+        except ImportError:
+            log.warning("python-docx not installed — skipping %s. Run: pip install python-docx", p.name)
+            return None
+        except Exception as e:
+            log.warning("DOCX read error %s: %s", p.name, e)
+            return None
+
+    # Fallback: attempt plain-text read
+    try:
+        return p.read_text(encoding="utf-8", errors="replace")
+    except Exception as e:
+        log.warning("Cannot read %s: %s", p, e)
+        return None
 
 
 def _content_hash(text: str) -> str:
@@ -99,13 +142,8 @@ class LocalFilesProvider:
         dirty      = 0
 
         for p in self._iter_files():
-            try:
-                text = p.read_text(encoding="utf-8", errors="replace")
-            except Exception as e:
-                log.warning("Cannot read %s: %s", p, e)
-                continue
-
-            if not text.strip():
+            text = _read_file(p)
+            if not text or not text.strip():
                 continue
 
             h = _content_hash(text)
@@ -114,7 +152,11 @@ class LocalFilesProvider:
             if hash_store.get(path_key) == h:
                 continue  # unchanged since last sync
 
-            meta, body = _parse_frontmatter(text)
+            if p.suffix.lower() in (".md", ".txt"):
+                meta, body = _parse_frontmatter(text)
+            else:
+                meta, body = {}, text
+
             if not body.strip():
                 continue
 
