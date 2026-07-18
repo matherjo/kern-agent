@@ -1,29 +1,35 @@
 """
 Embedding providers for kern-agent.
 
-Supported providers (set embed_provider in config.json):
-  ollama  — local nomic-embed-text (default, free, private, slow)
-  openai  — text-embedding-3-small at 768-dim (fast, ~$0.02/1M tokens)
-  voyage  — voyage-3 at 1024-dim or voyage-3-lite at 512-dim (fast, similar price)
+COMPLIANCE (MSA 2.3 + Rider A7): client text may only be embedded LOCALLY or by a
+sub-processor NAMED in Rider A7 with a zero-training DPA. Cloud embedders that are
+not named (OpenAI / Together / Voyage) are an MSA breach and were removed
+(decision cv/397; Together was also stripped from vps-kern-api, Gap-4). Text is
+pseudonymized before it reaches any embedder (see pseudonymize.py).
 
-API keys stored in OS keychain:
-  openai  → keyring key "openai_api_key"
-  voyage  → keyring key "voyage_api_key"
+Supported providers (embed_provider in config.json):
+  kern    — default. Masked text -> KERN's first-party ingest-api /v1/embed
+            (KERN embeds server-side on its own local model; no external
+            sub-processor; client uses its tenant token).
+  ollama  — fully local nomic-embed-text (nothing leaves the machine).
+  onnx    — fully local, in-process via onnxruntime + a bundled ONNX model
+            (target for the self-contained Tier-1 agent; needs the model file
+            bundled -- see onnx_backends.py).
 """
 from __future__ import annotations
 
 import json
 import logging
 import urllib.request
-import urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Generator
 
 import httpx
 
 log = logging.getLogger("kern.embed")
 
-_EMBED_DIM = 1024  # must match kern.file_embeddings vector(1024)
+# Must match kern.file_embeddings vector(768) (migration_009; ingest validation
+# rejects any other dimension). nomic-embed-text is natively 768.
+_EMBED_DIM = 768
 
 
 # ── Text chunking ─────────────────────────────────────────────────────────────
@@ -39,7 +45,7 @@ def chunk_text(text: str, size: int = 400, overlap: int = 50) -> list[str]:
     return chunks
 
 
-# ── Ollama (local) ────────────────────────────────────────────────────────────
+# ── Ollama (fully local) ───────────────────────────────────────────────────────
 
 class OllamaEmbedder:
     def __init__(self, base_url: str = "http://localhost:11434", model: str = "nomic-embed-text"):
@@ -81,232 +87,18 @@ class OllamaEmbedder:
                     results[idx] = (chunks[idx], vec)
         return [r for r in results if r is not None]
 
-    # kept for sync.py compat check
     def embed(self, text: str) -> list[float] | None:
         return self._embed_one(text)
 
 
-# ── OpenAI ────────────────────────────────────────────────────────────────────
-
-class OpenAIEmbedder:
-    """
-    Uses text-embedding-3-small with dimensions=768 to match the existing
-    pgvector column without a DB migration.
-    """
-    MODEL   = "text-embedding-3-small"
-    API_URL = "https://api.openai.com/v1/embeddings"
-    BATCH   = 100  # max inputs per request
-
-    def __init__(self, api_key: str):
-        self.api_key = api_key
-
-    def is_available(self) -> bool:
-        return bool(self.api_key)
-
-    def _request(self, inputs: list[str]) -> list[list[float]]:
-        body = json.dumps({
-            "model":      self.MODEL,
-            "input":      inputs,
-            "dimensions": 1024,
-        }).encode()
-        req = urllib.request.Request(
-            self.API_URL,
-            data=body,
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type":  "application/json",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read())
-        # data["data"] is sorted by index
-        return [item["embedding"] for item in sorted(data["data"], key=lambda x: x["index"])]
-
-    def embed_document(self, text: str, chunk_size: int = 400, chunk_overlap: int = 50,
-                       workers: int = 4) -> list[tuple[str, list[float]]]:
-        chunks = chunk_text(text, chunk_size, chunk_overlap)
-        if not chunks:
-            return []
-        # Send in batches; use threads for multiple batches
-        batches = [chunks[i : i + self.BATCH] for i in range(0, len(chunks), self.BATCH)]
-        all_vecs: list[list[float]] = []
-
-        def _fetch_batch(b: list[str]) -> list[list[float]]:
-            try:
-                return self._request(b)
-            except Exception as e:
-                log.warning("OpenAI embed batch failed: %s", e)
-                return []
-
-        with ThreadPoolExecutor(max_workers=min(workers, len(batches))) as pool:
-            futures = [pool.submit(_fetch_batch, b) for b in batches]
-            for fut in futures:
-                all_vecs.extend(fut.result())
-
-        return [(c, v) for c, v in zip(chunks, all_vecs) if v]
-
-    def embed(self, text: str) -> list[float] | None:
-        try:
-            vecs = self._request([text])
-            return vecs[0] if vecs else None
-        except Exception:
-            return None
-
-
-# ── Together AI ───────────────────────────────────────────────────────────────
-
-class TogetherEmbedder:
-    """
-    Together AI — serves nomic-embed-text-v1.5 (768-dim) via OpenAI-compatible API.
-    Same model as local Ollama, no DB migration needed. ~$0.008/1M tokens.
-    """
-    MODEL      = "intfloat/multilingual-e5-large-instruct"
-    API_URL    = "https://api.together.xyz/v1/embeddings"
-    BATCH      = 100
-    MAX_CHARS  = 800   # 512-token limit; multilingual BPE aggressive — 800 chars ≈ 400 tokens safe
-
-    def __init__(self, api_key: str):
-        self.api_key = api_key
-
-    def is_available(self) -> bool:
-        return bool(self.api_key)
-
-    def _request(self, inputs: list[str]) -> list[list[float]]:
-        body = json.dumps({"model": self.MODEL, "input": inputs}).encode()
-        req = urllib.request.Request(
-            self.API_URL,
-            data=body,
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type":  "application/json",
-                "User-Agent":    "kern-agent/1.0",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read())
-        return [item["embedding"] for item in sorted(data["data"], key=lambda x: x["index"])]
-
-    def _safe_chunk(self, text: str) -> str:
-        return text[:self.MAX_CHARS] if len(text) > self.MAX_CHARS else text
-
-    def embed_document(self, text: str, chunk_size: int = 400, chunk_overlap: int = 50,
-                       workers: int = 4) -> list[tuple[str, list[float]]]:
-        chunks = chunk_text(text, chunk_size, chunk_overlap)
-        if not chunks:
-            return []
-        safe_chunks = [self._safe_chunk(c) for c in chunks]
-        batches = [safe_chunks[i : i + self.BATCH] for i in range(0, len(safe_chunks), self.BATCH)]
-        all_vecs: list[list[float]] = []
-
-        def _fetch_batch(b: list[str]) -> list[list[float]]:
-            try:
-                return self._request(b)
-            except urllib.error.HTTPError as e:
-                if e.code == 400 and len(b) > 1:
-                    # Retry one-by-one to salvage the passing chunks
-                    results = []
-                    for item in b:
-                        try:
-                            results.extend(self._request([item]))
-                        except Exception:
-                            results.append([])
-                    return [v for v in results if v]
-                log.warning("Together embed failed %s (skipping chunk)", e.code)
-                return []
-            except Exception as e:
-                log.warning("Together embed failed: %s (skipping chunk)", e)
-                return []
-
-        with ThreadPoolExecutor(max_workers=min(workers, len(batches))) as pool:
-            futures = [pool.submit(_fetch_batch, b) for b in batches]
-            for fut in futures:
-                all_vecs.extend(fut.result())
-
-        return [(chunks[i], v) for i, v in enumerate(all_vecs) if v]
-
-    def embed(self, text: str) -> list[float] | None:
-        try:
-            vecs = self._request([text])
-            return vecs[0] if vecs else None
-        except Exception:
-            return None
-
-
-# ── Voyage AI ─────────────────────────────────────────────────────────────────
-
-class VoyageEmbedder:
-    """
-    voyage-3: 1024-dim (higher quality)
-    voyage-3-lite: 512-dim (cheaper/faster)
-
-    Neither matches 768-dim exactly. Using voyage-3-lite requires a DB migration
-    to vector(512). Using voyage-3 requires vector(1024). Pick one and migrate
-    before switching. voyage-3-lite is the cost-optimal choice.
-    """
-    API_URL = "https://api.voyageai.com/v1/embeddings"
-    BATCH   = 128
-
-    def __init__(self, api_key: str, model: str = "voyage-3-lite"):
-        self.api_key = api_key
-        self.model   = model
-
-    def is_available(self) -> bool:
-        return bool(self.api_key)
-
-    def _request(self, inputs: list[str]) -> list[list[float]]:
-        body = json.dumps({"model": self.model, "input": inputs}).encode()
-        req = urllib.request.Request(
-            self.API_URL,
-            data=body,
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type":  "application/json",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read())
-        return [item["embedding"] for item in data["data"]]
-
-    def embed_document(self, text: str, chunk_size: int = 400, chunk_overlap: int = 50,
-                       workers: int = 4) -> list[tuple[str, list[float]]]:
-        chunks = chunk_text(text, chunk_size, chunk_overlap)
-        if not chunks:
-            return []
-        batches = [chunks[i : i + self.BATCH] for i in range(0, len(chunks), self.BATCH)]
-        all_vecs: list[list[float]] = []
-
-        def _fetch_batch(b: list[str]) -> list[list[float]]:
-            try:
-                return self._request(b)
-            except Exception as e:
-                log.warning("Voyage embed batch failed: %s", e)
-                return []
-
-        with ThreadPoolExecutor(max_workers=min(workers, len(batches))) as pool:
-            futures = [pool.submit(_fetch_batch, b) for b in batches]
-            for fut in futures:
-                all_vecs.extend(fut.result())
-
-        return [(c, v) for c, v in zip(chunks, all_vecs) if v]
-
-    def embed(self, text: str) -> list[float] | None:
-        try:
-            vecs = self._request([text])
-            return vecs[0] if vecs else None
-        except Exception:
-            return None
-
-
-# ── KERN Proxy (server-side Together AI, KERN key never on client) ────────────
+# ── KERN first-party proxy (masked text -> KERN server-side embed) ─────────────
 
 class KernProxyEmbedder:
     """
-    Sends raw text chunks to the KERN ingest-api embed endpoint.
-    Together AI key lives on the VPS — clients never touch it.
-    Auth: tenant token (same credential used for /v1/ingest).
+    Sends (already pseudonymized) text chunks to KERN's first-party ingest-api
+    /v1/embed endpoint, which embeds server-side on KERN's own local model. No
+    external sub-processor touches the data; the client authenticates with its
+    tenant token (same credential as /v1/ingest). Compliant under MSA 2.3.
     """
     BATCH = 100
 
@@ -338,7 +130,6 @@ class KernProxyEmbedder:
         chunks = chunk_text(text, chunk_size, chunk_overlap)
         if not chunks:
             return []
-
         all_vecs: list[list[float]] = []
         for i in range(0, len(chunks), self.BATCH):
             batch = chunks[i : i + self.BATCH]
@@ -347,7 +138,6 @@ class KernProxyEmbedder:
             except Exception as e:
                 log.warning("KERN embed proxy batch failed: %s", e)
                 all_vecs.extend([] for _ in batch)
-
         return [(c, v) for c, v in zip(chunks, all_vecs) if v]
 
     def embed(self, text: str) -> list[float] | None:
@@ -358,47 +148,30 @@ class KernProxyEmbedder:
             return None
 
 
-# ── Factory ───────────────────────────────────────────────────────────────────
+# ── Factory ─────────────────────────────────────────────────────────────────
 
 def build_embedder(cfg: dict):
     """
-    Return the configured embedder. Falls back to Ollama if API key missing.
-    embed_provider: kern (default) | together | openai | voyage | ollama
-    kern = KERN proxy (Together AI key stays on VPS, clients use tenant token)
+    Return the configured embedder. Only compliant (local or first-party)
+    providers exist. embed_provider: kern (default) | ollama | onnx.
     """
     from .config import get_secret
 
     provider = cfg.get("embed_provider", "kern")
 
-    if provider == "kern":
+    if provider == "onnx":
+        try:
+            from .onnx_backends import OnnxEmbedder
+            return OnnxEmbedder(model_path=cfg.get("onnx_embed_model"))
+        except Exception as e:
+            log.warning("embed_provider=onnx unavailable (%s) — falling back to kern proxy/Ollama", e)
+
+    if provider in ("kern", "onnx"):
         token = cfg.get("tenant_token") or get_secret("tenant_token")
         api_url = cfg.get("ingest_url", "https://ingest.kernai.org").rsplit("/v1/", 1)[0]
-        if not token:
-            log.warning("embed_provider=kern but no tenant_token — falling back to Ollama")
-        else:
+        if token:
             return KernProxyEmbedder(api_url, token)
-
-    if provider == "together":
-        key = cfg.get("together_api_key") or get_secret("together_api_key")
-        if not key:
-            log.warning("embed_provider=together but no together_api_key — falling back to Ollama")
-        else:
-            return TogetherEmbedder(key)
-
-    if provider == "openai":
-        key = cfg.get("openai_api_key") or get_secret("openai_api_key")
-        if not key:
-            log.warning("embed_provider=openai but no openai_api_key — falling back to Ollama")
-        else:
-            return OpenAIEmbedder(key)
-
-    if provider == "voyage":
-        key = cfg.get("voyage_api_key") or get_secret("voyage_api_key")
-        model = cfg.get("voyage_model", "voyage-3-lite")
-        if not key:
-            log.warning("embed_provider=voyage but no voyage_api_key — falling back to Ollama")
-        else:
-            return VoyageEmbedder(key, model)
+        log.warning("embed_provider=kern but no tenant_token — falling back to Ollama")
 
     return OllamaEmbedder(
         base_url=cfg.get("ollama_url", "http://localhost:11434"),
