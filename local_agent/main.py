@@ -516,6 +516,25 @@ def cmd_uninstall(_args):
 
 # ── CLI entry point ───────────────────────────────────────────────────────────
 
+def cmd_set_token(args):
+    """Non-interactive token + URL config for unattended installs (thin bootstrap)."""
+    import os
+    from .config import set_secret, update_config
+    token = getattr(args, "token", None) or os.environ.get("KERN_TENANT_TOKEN")
+    if not token:
+        print("ERROR: provide --token or set KERN_TENANT_TOKEN", file=sys.stderr)
+        sys.exit(1)
+    set_secret("tenant_token", token)
+    updates = {}
+    if getattr(args, "ingest_url", None):
+        updates["ingest_url"] = args.ingest_url
+    if getattr(args, "api_url", None):
+        updates["api_url"] = args.api_url
+    if updates:
+        update_config(**updates)
+    print(f"Tenant token stored (ends ...{token[-6:]}).")
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="kern-agent",
@@ -523,6 +542,10 @@ def main():
     )
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("setup",      help="First-run interactive setup")
+    p_settoken = sub.add_parser("set-token", help="Set tenant token non-interactively (unattended install)")
+    p_settoken.add_argument("--token",      default=None, help="Tenant token (or set KERN_TENANT_TOKEN env var)")
+    p_settoken.add_argument("--ingest-url", default=None, help="Override ingest URL")
+    p_settoken.add_argument("--api-url",    default=None, help="Override API URL")
     sub.add_parser("sync",       help="Run one sync cycle and exit")
     sub.add_parser("run",        help="Run daemon loop (used by OS service)")
     sub.add_parser("status",     help="Show agent status")
@@ -537,6 +560,7 @@ def main():
 
     commands = {
         "setup":      cmd_setup,
+        "set-token":  cmd_set_token,
         "sync":       cmd_sync,
         "run":        cmd_run,
         "status":     cmd_status,

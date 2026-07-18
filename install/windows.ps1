@@ -1,59 +1,82 @@
-# KERN Local Agent — Windows Installer
-# Installs Ollama, pulls nomic-embed-text, installs kern-agent as a Windows Service via NSSM.
-# Run in PowerShell as Administrator: .\windows.ps1 <path-to-kern-agent.exe>
+# KERN Local Agent - Windows thin bootstrap (decision cv/397).
+#
+# Downloads the signed, self-contained kern-agent binary for this architecture,
+# verifies it, registers it as a per-user scheduled task, self-tests, and reports
+# the install outcome. No Python, no pip, no compiler, no Ollama, no NSSM on the
+# client -- all of that is resolved once in CI. Fails fast: it will NOT register
+# the task or report success if any step fails.
+#
+# Usage (paste into PowerShell -- admin NOT required):
+#   & ([scriptblock]::Create((irm https://app.kernai.org/local-agent/windows.ps1))) -Token kern_xxxx
 
 param(
-    [Parameter(Mandatory=$false)]
-    [string]$BinaryPath = "kern-agent.exe"
+    [Parameter(Mandatory = $true)][string]$Token,
+    [string]$ApiUrl    = "https://app.kernai.org",
+    [string]$IngestUrl = "https://ingest.kernai.org/v1/ingest",
+    [string]$BaseUrl   = "https://app.kernai.org/local-agent"
 )
 
 $ErrorActionPreference = "Stop"
-$BinaryDest = "$env:ProgramFiles\KERN\kern-agent.exe"
-$NssmUrl    = "https://nssm.cc/release/nssm-2.24.zip"
-$NssmDir    = "$env:ProgramFiles\KERN\nssm"
 
-Write-Host ""
-Write-Host "╔══════════════════════════════════════════╗"
-Write-Host "║  KERN Local Agent — Windows Installer    ║"
-Write-Host "╚══════════════════════════════════════════╝"
-Write-Host ""
+$Arch    = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
+$Version = "unknown"
 
-# ── Ollama ─────────────────────────────────────────────────────────────────────
-if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
-    Write-Host "Installing Ollama..."
-    $ollamaInstaller = "$env:TEMP\OllamaSetup.exe"
-    Invoke-WebRequest -Uri "https://ollama.ai/download/OllamaSetup.exe" -OutFile $ollamaInstaller
-    Start-Process -FilePath $ollamaInstaller -ArgumentList "/S" -Wait
-    $env:PATH = "$env:PATH;$env:LOCALAPPDATA\Programs\Ollama"
-} else {
-    Write-Host "Ollama already installed."
+function Report([string]$status, [string]$detail) {
+    # Best-effort install telemetry (P1d endpoint). Never fails the install.
+    try {
+        $body = @{ status = $status; detail = $detail; arch = $Arch; version = $Version } | ConvertTo-Json
+        Invoke-RestMethod -Method Post -Uri "$ApiUrl/api/v1/local-agent/install-report" `
+            -Headers @{ "x-kern-key" = $Token } -ContentType "application/json" -Body $body -TimeoutSec 10 | Out-Null
+    } catch { }
 }
 
-# Pull embedding model
-Write-Host "Pulling nomic-embed-text (this may take a few minutes)..."
-Start-Process ollama -ArgumentList "pull nomic-embed-text" -Wait -NoNewWindow
+# -- 1. Architecture ---------------------------------------------------------
+Write-Host "[install] architecture: win-$Arch"
+$InstallDir = Join-Path $env:LOCALAPPDATA "KERN"
+$BinPath    = Join-Path $InstallDir "kern-agent.exe"
+$BinUrl     = "$BaseUrl/kern-agent-win-$Arch.exe"
+$ShaUrl     = "$BinUrl.sha256"
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-# ── NSSM ──────────────────────────────────────────────────────────────────────
-if (-not (Test-Path "$NssmDir\nssm.exe")) {
-    Write-Host "Downloading NSSM..."
-    New-Item -ItemType Directory -Force -Path $NssmDir | Out-Null
-    $zip = "$env:TEMP\nssm.zip"
-    Invoke-WebRequest -Uri $NssmUrl -OutFile $zip
-    Expand-Archive -Path $zip -DestinationPath $env:TEMP -Force
-    Copy-Item "$env:TEMP\nssm-2.24\win64\nssm.exe" "$NssmDir\nssm.exe"
-    $env:PATH = "$env:PATH;$NssmDir"
+# -- 2. Download + verify hash ----------------------------------------------
+Write-Host "[install] downloading $BinUrl"
+Invoke-WebRequest -Uri $BinUrl -OutFile $BinPath
+$expected = ((Invoke-WebRequest -Uri $ShaUrl -UseBasicParsing).Content -split '\s+')[0].ToLower()
+$actual   = (Get-FileHash $BinPath -Algorithm SHA256).Hash.ToLower()
+if ($expected -and $actual -ne $expected) {
+    Report "failed" "sha256 mismatch"
+    throw "SHA256 mismatch: expected $expected got $actual"
+}
+Write-Host "[install] hash verified"
+
+# -- 3. Verify Authenticode signature (warn until signing cert exists) -------
+$sig = Get-AuthenticodeSignature $BinPath
+if ($sig.Status -ne "Valid") {
+    Write-Warning "[install] binary is not code-signed yet (status: $($sig.Status)). Proceeding; signing lands with the Authenticode cert (Phase 0)."
 }
 
-# ── kern-agent binary ─────────────────────────────────────────────────────────
-Write-Host "Installing kern-agent to $BinaryDest..."
-New-Item -ItemType Directory -Force -Path (Split-Path $BinaryDest) | Out-Null
-Copy-Item $BinaryPath $BinaryDest -Force
+$Version = (& $BinPath version) 2>&1
+Write-Host "[install] installed kern-agent $Version to $BinPath"
 
-# ── First-run setup ───────────────────────────────────────────────────────────
-Write-Host ""
-Write-Host "Running first-run setup..."
-& $BinaryDest setup
+# -- 4. Configure token (non-interactive) ------------------------------------
+& $BinPath set-token --token $Token --api-url $ApiUrl --ingest-url $IngestUrl
+if ($LASTEXITCODE -ne 0) { Report "failed" "set-token failed"; throw "set-token failed" }
 
-Write-Host ""
-Write-Host "Installation complete."
-Write-Host "Run 'kern-agent status' to verify."
+# -- 5. Register per-user scheduled task (AtLogOn, restart on failure) --------
+$TaskName = "KERNLocalAgent"
+$Action   = New-ScheduledTaskAction -Execute $BinPath -Argument "run"
+$Trigger  = New-ScheduledTaskTrigger -AtLogOn
+$Settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+    -ExecutionTimeLimit (New-TimeSpan -Days 0) -StartWhenAvailable
+Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings `
+    -Description "KERN Local Agent" | Out-Null
+Start-ScheduledTask -TaskName $TaskName
+Write-Host "[install] scheduled task $TaskName registered + started"
+
+# -- 6. Self-test ------------------------------------------------------------
+& $BinPath status
+if ($LASTEXITCODE -ne 0) { Report "failed" "self-test (status) nonzero"; throw "Self-test failed" }
+
+Report "ok" "installed win-$Arch $Version"
+Write-Host "[install] done. kern-agent win-$Arch installed, configured, and running."
