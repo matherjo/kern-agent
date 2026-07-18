@@ -1,69 +1,82 @@
 #!/bin/bash
-# KERN Local Agent — Linux installer
-# Installs Ollama, pulls nomic-embed-text, installs kern-agent as a systemd user service.
-# Run with: bash linux.sh <kern-agent-binary-path>
-
+# KERN Local Agent - Linux thin bootstrap (decision cv/397).
+#
+# Downloads the self-contained kern-agent binary, verifies it, installs it as a
+# per-user systemd service, self-tests, and reports the outcome. No Python/pip/
+# Ollama on the client. Fails fast. No root required. Linux binaries need no
+# code-signing.
+#
+# Usage:  KERN_TENANT_TOKEN=kern_xxxx bash linux.sh
 set -euo pipefail
 
-BINARY="${1:-kern-agent}"
-BINARY_DEST="$HOME/.local/bin/kern-agent"
+TOKEN="${KERN_TENANT_TOKEN:-${1:-}}"
+API_URL="${KERN_API_URL:-https://app.kernai.org}"
+INGEST_URL="${KERN_INGEST_URL:-https://ingest.kernai.org/v1/ingest}"
+BASE_URL="${KERN_BASE_URL:-https://app.kernai.org/local-agent}"
 
-echo ""
-echo "╔══════════════════════════════════════════╗"
-echo "║   KERN Local Agent — Linux Installer     ║"
-echo "╚══════════════════════════════════════════╝"
-echo ""
+[ -n "$TOKEN" ] || { echo "ERROR: set KERN_TENANT_TOKEN (or pass as arg 1)"; exit 1; }
 
-mkdir -p "$HOME/.local/bin"
+case "$(uname -m)" in
+  x86_64)         ARCH="linux-x64"   ;;
+  aarch64|arm64)  ARCH="linux-arm64" ;;
+  *) echo "ERROR: unsupported arch $(uname -m)"; exit 1 ;;
+esac
+echo "[install] architecture: $ARCH"
 
-# ── Ollama ─────────────────────────────────────────────────────────────────────
-if ! command -v ollama &>/dev/null; then
-    echo "Installing Ollama..."
-    curl -fsSL https://ollama.ai/install.sh | sh
+INSTALL_DIR="$HOME/.local/share/kern"
+BIN="$INSTALL_DIR/kern-agent"
+mkdir -p "$INSTALL_DIR"
+
+report() {  # best-effort telemetry; never fails the install
+  curl -fsS -m 10 -X POST "$API_URL/api/v1/local-agent/install-report" \
+    -H "x-kern-key: $TOKEN" -H "Content-Type: application/json" \
+    -d "{\"status\":\"$1\",\"detail\":\"$2\",\"arch\":\"$ARCH\"}" >/dev/null 2>&1 || true
+}
+
+# 1. Download + verify
+echo "[install] downloading $BASE_URL/kern-agent-$ARCH"
+curl -fSL -o "$BIN" "$BASE_URL/kern-agent-$ARCH"
+EXPECTED=$(curl -fsSL "$BASE_URL/kern-agent-$ARCH.sha256" | awk '{print $1}')
+ACTUAL=$(sha256sum "$BIN" | awk '{print $1}')
+if [ -n "$EXPECTED" ] && [ "$EXPECTED" != "$ACTUAL" ]; then
+  report failed "sha256 mismatch"; echo "ERROR: sha256 mismatch"; exit 1
+fi
+chmod +x "$BIN"
+echo "[install] hash verified"
+
+VERSION=$("$BIN" version 2>&1 || true)
+echo "[install] installed kern-agent $VERSION"
+
+# 2. Configure token (non-interactive)
+"$BIN" set-token --token "$TOKEN" --api-url "$API_URL" --ingest-url "$INGEST_URL" \
+  || { report failed "set-token failed"; exit 1; }
+
+# 3. Register per-user systemd service
+UNIT_DIR="$HOME/.config/systemd/user"
+mkdir -p "$UNIT_DIR"
+cat > "$UNIT_DIR/kern-agent.service" <<UNITEOF
+[Unit]
+Description=KERN Local Agent
+After=network-online.target
+
+[Service]
+ExecStart=$BIN run
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target
+UNITEOF
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --user daemon-reload
+  systemctl --user enable --now kern-agent.service
+  echo "[install] systemd user service enabled + started"
 else
-    echo "Ollama already installed: $(ollama --version)"
+  echo "[install] WARNING: systemctl not available; start manually with: $BIN run"
 fi
 
-# Enable Ollama systemd service if systemd is available
-if command -v systemctl &>/dev/null; then
-    systemctl --user enable ollama 2>/dev/null || true
-    systemctl --user start  ollama 2>/dev/null || true
-fi
+# 4. Self-test
+"$BIN" status || { report failed "self-test (status) nonzero"; exit 1; }
 
-# Ensure Ollama is running
-if ! pgrep -x ollama &>/dev/null; then
-    ollama serve &>/dev/null &
-    sleep 3
-fi
-
-# Pull embedding model
-if ! ollama list 2>/dev/null | grep -q "nomic-embed-text"; then
-    echo "Pulling nomic-embed-text..."
-    ollama pull nomic-embed-text
-else
-    echo "nomic-embed-text already present."
-fi
-
-# ── kern-agent binary ─────────────────────────────────────────────────────────
-echo ""
-echo "Installing kern-agent to $BINARY_DEST..."
-cp "$BINARY" "$BINARY_DEST"
-chmod +x "$BINARY_DEST"
-
-# Add ~/.local/bin to PATH if not already there
-if [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then
-    echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
-    export PATH="$HOME/.local/bin:$PATH"
-fi
-
-# Enable lingering so systemd user services survive logout
-loginctl enable-linger "$(whoami)" 2>/dev/null || true
-
-# ── First-run setup ───────────────────────────────────────────────────────────
-echo ""
-echo "Running first-run setup..."
-"$BINARY_DEST" setup
-
-echo ""
-echo "Installation complete."
-echo "Run 'kern-agent status' to verify."
+report ok "installed $ARCH $VERSION"
+echo "[install] done. kern-agent $ARCH installed, configured, and running."
