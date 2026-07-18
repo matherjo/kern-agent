@@ -1,14 +1,14 @@
 name: build-agent
 
-# Frozen per-arch kern-agent binaries. All dependency resolution + freezing
+# Frozen per-platform kern-agent binaries. All dependency resolution + freezing
 # happens here in CI, never on the client (see decision cv/397 and vault
 # KERN_Local_Agent_Distribution_Architecture_2026-07-18.md).
 #
-# Signing is gaited on the WINDOWS_CODESIGN_* secrets being present; until the
-# Authenticode cert is procured (Phase 0), the win jobs still produce unsigned
-# artifacts for testing but do NOT publish a release-signed binary.
-# The win-arm64 job needs an arm64 Windows runner (Phase 0); left here disabled
-# until that runner exists so the matrix is ready to switch on.
+# Linux + macOS (Intel + Apple Silicon) + Windows x64 build on GitHub's hosted
+# runners. Windows ARM64 needs a dedicated arm64 runner (Phase 0) or a local
+# build in the VMware Fusion Win11-ARM64 VM; its matrix row is left ready to
+# switch on. Signing is gated on the WINDOWS_CODESIGN_* secrets (Phase 0 cert);
+# until then the jobs still produce unsigned artifacts.
 
 on:
   push:
@@ -22,8 +22,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: win-x64,   os: windows-latest, arch: x64,   ext: ".exe" }
-          # - { name: win-arm64, os: windows-11-arm, arch: arm64, ext: ".exe" }  # enable once Phase-0 arm64 runner exists
+          - { name: linux-x64,   os: ubuntu-latest,  ext: "" }
+          - { name: macos-arm64, os: macos-latest,   ext: "" }   # Apple Silicon
+          - { name: macos-x64,   os: macos-13,       ext: "" }   # Intel
+          - { name: win-x64,     os: windows-latest, ext: ".exe" }
+          # - { name: win-arm64, os: windows-11-arm, ext: ".exe" }  # enable with the Phase-0 arm64 runner
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -31,22 +34,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          architecture: ${{ matrix.arch }}
 
       - name: Install deps
+        shell: bash
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
       - name: Freeze (PyInstaller onefile)
+        shell: bash
         run: python build.py --onefile
 
       - name: Self-test the binary
+        shell: bash
         run: ./dist/kern-agent${{ matrix.ext }} version
 
-      # Signing: only runs when the cert secret is configured (Phase 0 blocker).
+      # Windows Authenticode signing: only when the cert secret is present (Phase 0).
       - name: Sign (Authenticode)
-        if: ${{ env.WINDOWS_CODESIGN_PFX != '' }}
+        if: ${{ matrix.ext == '.exe' && env.WINDOWS_CODESIGN_PFX != '' }}
         env:
           WINDOWS_CODESIGN_PFX: ${{ secrets.WINDOWS_CODESIGN_PFX }}
           WINDOWS_CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
@@ -56,11 +61,18 @@ jobs:
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CODESIGN_PFX))
           & "signtool" sign /f $pfx /p $env:WINDOWS_CODESIGN_PASSWORD /tr http://timestamp.digicert.com /td sha256 /fd sha256 "dist/kern-agent${{ matrix.ext }}"
 
-      - name: Compute SHA256
-        shell: pwsh
+      - name: Compute SHA256 (cross-platform)
+        shell: bash
         run: |
-          $h = (Get-FileHash "dist/kern-agent${{ matrix.ext }}" -Algorithm SHA256).Hash.ToLower()
-          "$h  kern-agent-${{ matrix.name }}${{ matrix.ext }}" | Out-File -Encoding ascii "dist/kern-agent-${{ matrix.name }}.sha256"
+          python - <<'PY'
+          import hashlib, pathlib
+          ext, name = "${{ matrix.ext }}", "${{ matrix.name }}"
+          binp = pathlib.Path("dist") / f"kern-agent{ext}"
+          h = hashlib.sha256(binp.read_bytes()).hexdigest()
+          out = pathlib.Path("dist") / f"kern-agent-{name}.sha256"
+          out.write_text(f"{h}  kern-agent-{name}{ext}\n")
+          print(h)
+          PY
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
