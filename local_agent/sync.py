@@ -13,6 +13,7 @@ import urllib.request
 from .config import load_config, get_secret, update_state
 from .embed  import build_embedder, OllamaEmbedder
 from .ingest import KernIngestClient, Chunk
+from .pseudonymize import Pseudonymiser
 from .providers import PROVIDERS
 
 log = logging.getLogger("kern.sync")
@@ -64,6 +65,9 @@ class SyncEngine:
         self.sources       = cfg.get("sources", [])
         self.api_url       = cfg.get("api_url", "https://app.kernai.org")
         self.api_key       = cfg.get("api_key", "")
+        # Client-side pseudonymization: mask PII/entities before anything is
+        # embedded or uploaded. Reversal map stays local (see pseudonymize.py).
+        self.pseudonymizer = Pseudonymiser()
 
         provider_name = type(self.embedder).__name__.replace("Embedder", "")
         log.info("Embed provider: %s", provider_name)
@@ -112,8 +116,10 @@ class SyncEngine:
                 stats["raw_chunks"] += 1
                 source_raw += 1
 
+                # Mask before embedding/upload -- raw values never leave the machine.
+                masked_text = self.pseudonymizer.tokenize(raw_chunk.text)
                 embedded_pairs = self.embedder.embed_document(
-                    raw_chunk.text, self.chunk_size, self.chunk_overlap
+                    masked_text, self.chunk_size, self.chunk_overlap
                 )
                 for chunk_text, vector in embedded_pairs:
                     stats["embedded"] += 1
