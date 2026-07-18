@@ -117,7 +117,17 @@ class ImapEmailProvider:
                     uid = int(uid_bytes)
                     try:
                         _, msg_data = conn.uid("fetch", uid_bytes, "(RFC822)")
+                        # Some servers (iCloud) return only a metadata line for RFC822;
+                        # fall back to BODY[] which always returns the full message.
+                        if not msg_data or not isinstance(msg_data[0], (tuple, list)) or len(msg_data[0]) < 2:
+                            _, msg_data = conn.uid("fetch", uid_bytes, "(BODY[])")
+                        if not msg_data or not isinstance(msg_data[0], (tuple, list)) or len(msg_data[0]) < 2:
+                            new_max = max(new_max, uid)
+                            continue
                         raw = msg_data[0][1]
+                        if not isinstance(raw, (bytes, bytearray)):
+                            new_max = max(new_max, uid)
+                            continue
                         msg = email.message_from_bytes(raw)
 
                         subject = _decode_header_value(msg.get("Subject", ""))

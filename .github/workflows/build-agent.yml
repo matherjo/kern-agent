@@ -1,0 +1,86 @@
+name: build-agent
+
+# Frozen per-arch kern-agent binaries. All dependency resolution + freezing
+# happens here in CI, never on the client (see decision cv/397 and vault
+# KERN_Local_Agent_Distribution_Architecture_2026-07-18.md).
+#
+# Signing is gaited on the WINDOWS_CODESIGN_* secrets being present; until the
+# Authenticode cert is procured (Phase 0), the win jobs still produce unsigned
+# artifacts for testing but do NOT publish a release-signed binary.
+# The win-arm64 job needs an arm64 Windows runner (Phase 0); left here disabled
+# until that runner exists so the matrix is ready to switch on.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: win-x64,   os: windows-latest, arch: x64,   ext: ".exe" }
+          # - { name: win-arm64, os: windows-11-arm, arch: arm64, ext: ".exe" }  # enable once Phase-0 arm64 runner exists
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.arch }}
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Freeze (PyInstaller onefile)
+        run: python build.py --onefile
+
+      - name: Self-test the binary
+        run: ./dist/kern-agent${{ matrix.ext }} version
+
+      # Signing: only runs when the cert secret is configured (Phase 0 blocker).
+      - name: Sign (Authenticode)
+        if: ${{ env.WINDOWS_CODESIGN_PFX != '' }}
+        env:
+          WINDOWS_CODESIGN_PFX: ${{ secrets.WINDOWS_CODESIGN_PFX }}
+          WINDOWS_CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
+        shell: pwsh
+        run: |
+          $pfx = "$env:RUNNER_TEMP\cs.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CODESIGN_PFX))
+          & "signtool" sign /f $pfx /p $env:WINDOWS_CODESIGN_PASSWORD /tr http://timestamp.digicert.com /td sha256 /fd sha256 "dist/kern-agent${{ matrix.ext }}"
+
+      - name: Compute SHA256
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash "dist/kern-agent${{ matrix.ext }}" -Algorithm SHA256).Hash.ToLower()
+          "$h  kern-agent-${{ matrix.name }}${{ matrix.ext }}" | Out-File -Encoding ascii "dist/kern-agent-${{ matrix.name }}.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kern-agent-${{ matrix.name }}
+          path: |
+            dist/kern-agent${{ matrix.ext }}
+            dist/kern-agent-${{ matrix.name }}.sha256
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts }
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*
+          generate_release_notes: true

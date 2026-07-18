@@ -43,7 +43,7 @@ def _setup_infisical(set_secret, update_config) -> list[dict]:
     print("\n── Infisical credential bootstrap ───────────────────────────────")
     print("  Credentials will be pulled automatically. You only enter this once.\n")
 
-    url        = _prompt("Infisical URL", "http://i7-brain.tailb0222e.ts.net:8081")
+    url        = _prompt("Infisical URL", "")
     client_id  = _prompt("Machine identity Client ID")
     client_sec = _prompt("Machine identity Client Secret", secret=True)
     project_id = _prompt("Project ID")

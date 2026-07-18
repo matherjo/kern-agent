@@ -35,7 +35,7 @@ def main():
     else:
         cmd.append("--onedir")
 
-    cmd.append(str(ROOT / "main.py"))
+    cmd.append(str(ROOT / "run.py"))
 
     print(f"Building kern-agent ({'onefile' if onefile else 'onedir'}) for {sys.platform}...")
     result = subprocess.run(cmd, cwd=ROOT)
