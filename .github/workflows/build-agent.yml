@@ -4,11 +4,19 @@ name: build-agent
 # happens here in CI, never on the client (see decision cv/397 and vault
 # KERN_Local_Agent_Distribution_Architecture_2026-07-18.md).
 #
-# Linux + macOS (Intel + Apple Silicon) + Windows x64 build on GitHub's hosted
-# runners. Windows ARM64 needs a dedicated arm64 runner (Phase 0) or a local
-# build in the VMware Fusion Win11-ARM64 VM; its matrix row is left ready to
-# switch on. Signing is gated on the WINDOWS_CODESIGN_* secrets (Phase 0 cert);
-# until then the jobs still produce unsigned artifacts.
+# Linux (x64 + arm64) + macOS (Intel + Apple Silicon) + Windows x64 build on
+# GitHub's hosted runners (ubuntu-24.04-arm is a first-party free runner, no
+# procurement needed, unlike win-arm64 below). Windows ARM64 needs a dedicated
+# arm64 runner (Phase 0) or a local build in the VMware Fusion Win11-ARM64 VM;
+# its matrix row is left ready to switch on. Signing is gated on the
+# WINDOWS_CODESIGN_* secrets (Phase 0 cert); until then the jobs still
+# produce unsigned artifacts.
+#
+# linux-arm64 added 2026-07-19 (id:275): the E2E install test bench
+# (kern-test-linux, UTM, Apple Silicon host) is itself an ARM64 Linux
+# machine, and hit a real 404 trying to install the never-built
+# linux-arm64 binary. Real ARM64 Linux tenants (AWS Graviton, ARM dev
+# laptops, Linux-on-Apple-Silicon) would hit the same gap in production.
 
 on:
   push:
@@ -22,9 +30,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x64,   os: ubuntu-latest,  ext: "" }
-          - { name: macos-arm64, os: macos-latest,   ext: "" }   # Apple Silicon
-          - { name: win-x64,     os: windows-latest, ext: ".exe" }
+          - { name: linux-x64,   os: ubuntu-latest,     ext: "" }
+          - { name: linux-arm64, os: ubuntu-24.04-arm,  ext: "" }
+          - { name: macos-arm64, os: macos-latest,      ext: "" }   # Apple Silicon
+          - { name: win-x64,     os: windows-latest,    ext: ".exe" }
           # - { name: win-arm64, os: windows-11-arm, ext: ".exe" }  # enable with the Phase-0 arm64 runner
     runs-on: ${{ matrix.os }}
     steps:
@@ -91,7 +100,7 @@ jobs:
 
   # macos-x64 (Intel) runners are scarce/deprecated on GitHub-hosted infra and can queue
   # indefinitely. Kept as a separate best-effort job so a stuck runner here never blocks
-  # the release job, which only needs the 3 platforms above.
+  # the release job, which only needs the 4 platforms above.
   build-macos-x64:
     continue-on-error: true
     runs-on: macos-13
