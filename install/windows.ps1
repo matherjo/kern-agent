@@ -35,7 +35,7 @@ Write-Host "[install] architecture: win-$Arch"
 $InstallDir = Join-Path $env:LOCALAPPDATA "KERN"
 $BinPath    = Join-Path $InstallDir "kern-agent.exe"
 $BinUrl     = "$BaseUrl/kern-agent-win-$Arch.exe"
-$ShaUrl     = "$BinUrl.sha256"
+$ShaUrl     = "$BaseUrl/kern-agent-win-$Arch.sha256"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
 # -- 2. Download + verify hash ----------------------------------------------
