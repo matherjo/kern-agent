@@ -28,6 +28,9 @@ jobs:
           - { name: win-x64,     os: windows-latest, ext: ".exe" }
           # - { name: win-arm64, os: windows-11-arm, ext: ".exe" }  # enable with the Phase-0 arm64 runner
     runs-on: ${{ matrix.os }}
+    # macos-x64 (Intel) runners are scarce/deprecated on GitHub-hosted infra and can queue
+    # indefinitely; don't let that block the release job for the 3 platforms that matter.
+    continue-on-error: ${{ matrix.name == 'macos-x64' }}
     steps:
       - uses: actions/checkout@v4
 
