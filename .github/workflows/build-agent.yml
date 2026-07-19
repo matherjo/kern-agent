@@ -73,12 +73,20 @@ jobs:
           print(h)
           PY
 
+      # Platform-suffix the binary itself: two matrix legs both freeze to the
+      # unsuffixed "kern-agent" (linux-x64/macos-arm64 share ext==""), which
+      # collide and silently overwrite each other once release flattens
+      # artifacts/**/* into GitHub release assets.
+      - name: Rename binary with platform suffix
+        shell: bash
+        run: mv "dist/kern-agent${{ matrix.ext }}" "dist/kern-agent-${{ matrix.name }}${{ matrix.ext }}"
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: kern-agent-${{ matrix.name }}
           path: |
-            dist/kern-agent${{ matrix.ext }}
+            dist/kern-agent-${{ matrix.name }}${{ matrix.ext }}
             dist/kern-agent-${{ matrix.name }}.sha256
 
   # macos-x64 (Intel) runners are scarce/deprecated on GitHub-hosted infra and can queue
@@ -120,12 +128,16 @@ jobs:
           print(h)
           PY
 
+      - name: Rename binary with platform suffix
+        shell: bash
+        run: mv dist/kern-agent dist/kern-agent-macos-x64
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: kern-agent-macos-x64
           path: |
-            dist/kern-agent
+            dist/kern-agent-macos-x64
             dist/kern-agent-macos-x64.sha256
 
   release:
