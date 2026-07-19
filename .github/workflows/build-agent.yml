@@ -24,13 +24,9 @@ jobs:
         include:
           - { name: linux-x64,   os: ubuntu-latest,  ext: "" }
           - { name: macos-arm64, os: macos-latest,   ext: "" }   # Apple Silicon
-          - { name: macos-x64,   os: macos-13,       ext: "" }   # Intel
           - { name: win-x64,     os: windows-latest, ext: ".exe" }
           # - { name: win-arm64, os: windows-11-arm, ext: ".exe" }  # enable with the Phase-0 arm64 runner
     runs-on: ${{ matrix.os }}
-    # macos-x64 (Intel) runners are scarce/deprecated on GitHub-hosted infra and can queue
-    # indefinitely; don't let that block the release job for the 3 platforms that matter.
-    continue-on-error: ${{ matrix.name == 'macos-x64' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -84,6 +80,53 @@ jobs:
           path: |
             dist/kern-agent${{ matrix.ext }}
             dist/kern-agent-${{ matrix.name }}.sha256
+
+  # macos-x64 (Intel) runners are scarce/deprecated on GitHub-hosted infra and can queue
+  # indefinitely. Kept as a separate best-effort job so a stuck runner here never blocks
+  # the release job, which only needs the 3 platforms above.
+  build-macos-x64:
+    continue-on-error: true
+    runs-on: macos-13
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Freeze (PyInstaller onefile)
+        shell: bash
+        run: python build.py --onefile
+
+      - name: Self-test the binary
+        shell: bash
+        run: ./dist/kern-agent version
+
+      - name: Compute SHA256 (cross-platform)
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, pathlib
+          binp = pathlib.Path("dist") / "kern-agent"
+          h = hashlib.sha256(binp.read_bytes()).hexdigest()
+          out = pathlib.Path("dist") / "kern-agent-macos-x64.sha256"
+          out.write_text(f"{h}  kern-agent-macos-x64\n")
+          print(h)
+          PY
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kern-agent-macos-x64
+          path: |
+            dist/kern-agent
+            dist/kern-agent-macos-x64.sha256
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
