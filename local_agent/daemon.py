@@ -9,7 +9,8 @@ service_status()   — return "running" | "stopped" | "not_installed"
 Platform dispatch:
   macOS   → LaunchAgent  (~//Library/LaunchAgents/org.kernai.agent.plist)
   Linux   → systemd user (//~/.config/systemd/user/kern-agent.service)
-  Windows → NSSM-managed Windows Service
+  Windows → Scheduled Task (matches the real install path in windows.ps1 --
+            NOT an NSSM-managed Service; NSSM was never actually shipped)
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ from pathlib import Path
 log = logging.getLogger("kern.daemon")
 
 _LABEL   = "org.kernai.agent"       # macOS plist label / Linux unit name
-_SVC_WIN = "KERNAgent"              # Windows service name
+_SVC_WIN = "KERNLocalAgent"         # Windows Scheduled Task name (must match windows.ps1)
 
 
 def _exe_path() -> str:
@@ -149,31 +150,34 @@ def _status_linux() -> str:
 # ── Windows NSSM ──────────────────────────────────────────────────────────────
 
 def _install_windows():
-    exe = _exe_path().split()[0]  # NSSM needs the binary path only
-    try:
-        subprocess.run(["nssm", "install", _SVC_WIN, exe, "run"], check=True)
-        subprocess.run(["nssm", "start", _SVC_WIN], check=True)
-        log.info("Windows service '%s' installed via NSSM", _SVC_WIN)
-    except FileNotFoundError:
-        raise RuntimeError(
-            "NSSM not found. Download from https://nssm.cc and place nssm.exe in PATH."
-        )
+    exe = _exe_path().split()[0]
+    subprocess.run(["schtasks", "/Delete", "/TN", _SVC_WIN, "/F"], capture_output=True)
+    subprocess.run(
+        ["schtasks", "/Create", "/TN", _SVC_WIN,
+         "/TR", f'"{exe}" run', "/SC", "ONLOGON", "/RL", "LIMITED", "/F"],
+        check=True,
+    )
+    subprocess.run(["schtasks", "/Run", "/TN", _SVC_WIN], check=True)
+    log.info("Windows Scheduled Task '%s' installed", _SVC_WIN)
 
 
 def _uninstall_windows():
-    subprocess.run(["nssm", "stop",   _SVC_WIN], check=False)
-    subprocess.run(["nssm", "remove", _SVC_WIN, "confirm"], check=False)
-    log.info("Windows service '%s' removed", _SVC_WIN)
+    subprocess.run(["schtasks", "/End",    "/TN", _SVC_WIN], capture_output=True)
+    subprocess.run(["schtasks", "/Delete", "/TN", _SVC_WIN, "/F"], capture_output=True)
+    log.info("Windows Scheduled Task '%s' removed", _SVC_WIN)
 
 
 def _status_windows() -> str:
+    # windows.ps1 registers KERNLocalAgent as a Scheduled Task, not a Windows
+    # Service -- this must query the same mechanism it actually installs via,
+    # or a real, successful install permanently reads back as "not_installed".
     r = subprocess.run(
-        ["sc", "query", _SVC_WIN],
+        ["schtasks", "/Query", "/TN", _SVC_WIN, "/FO", "LIST", "/V"],
         capture_output=True, text=True
     )
     if r.returncode != 0:
         return "not_installed"
-    return "running" if "RUNNING" in r.stdout else "stopped"
+    return "running" if "Running" in r.stdout else "stopped"
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
