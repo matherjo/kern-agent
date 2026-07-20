@@ -50,6 +50,15 @@ $BinUrl     = "$BaseUrl/kern-agent-win-$DownloadArch.exe"
 $ShaUrl     = "$BaseUrl/kern-agent-win-$DownloadArch.sha256"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
+# Stop any prior install before overwriting the binary -- a re-run (retry,
+# upgrade, troubleshooting) otherwise fails to download because a running
+# Scheduled Task still holds kern-agent.exe open, with no clear error pointing
+# back at that cause. Best-effort: a fresh machine has neither, both no-op.
+$TaskName = "KERNLocalAgent"
+Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+Get-Process -Name "kern-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 500
+
 # -- 2. Download + verify hash ----------------------------------------------
 Write-Host "[install] downloading $BinUrl"
 Invoke-WebRequest -Uri $BinUrl -OutFile $BinPath
@@ -75,7 +84,6 @@ Write-Host "[install] installed kern-agent $Version to $BinPath"
 if ($LASTEXITCODE -ne 0) { Report "failed" "set-token failed"; throw "set-token failed" }
 
 # -- 5. Register per-user scheduled task (AtLogOn, restart on failure) --------
-$TaskName = "KERNLocalAgent"
 $Action   = New-ScheduledTaskAction -Execute $BinPath -Argument "run"
 $Trigger  = New-ScheduledTaskTrigger -AtLogOn
 $Settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
