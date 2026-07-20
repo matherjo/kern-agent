@@ -52,16 +52,35 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
 # Stop any prior install before overwriting the binary -- a re-run (retry,
 # upgrade, troubleshooting) otherwise fails to download because a running
-# Scheduled Task still holds kern-agent.exe open, with no clear error pointing
-# back at that cause. Best-effort: a fresh machine has neither, both no-op.
+# Scheduled Task still holds kern-agent.exe open. Best-effort: a fresh
+# machine has neither, both no-op.
 $TaskName = "KERNLocalAgent"
 Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 Get-Process -Name "kern-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 500
+Start-Sleep -Seconds 2
 
-# -- 2. Download + verify hash ----------------------------------------------
+# -- 2. Download to a fresh temp path, then swap into place ------------------
+# Downloading straight to $BinPath still hit "being used by another process"
+# twice live tonight even with the stop-task/process step above -- most
+# likely Windows Defender's real-time scan grabbing a transient lock on a
+# freshly-written .exe, a known race that isn't fully solved by stopping
+# processes alone. A temp path + retry loop handles this regardless of
+# exact cause (AV scan window, slow process teardown, indexing service).
 Write-Host "[install] downloading $BinUrl"
-Invoke-WebRequest -Uri $BinUrl -OutFile $BinPath
+$TempBinPath = Join-Path $InstallDir "kern-agent.exe.download"
+$maxAttempts = 5
+for ($i = 1; $i -le $maxAttempts; $i++) {
+    try {
+        if (Test-Path $TempBinPath) { Remove-Item $TempBinPath -Force -ErrorAction SilentlyContinue }
+        Invoke-WebRequest -Uri $BinUrl -OutFile $TempBinPath
+        Move-Item -Path $TempBinPath -Destination $BinPath -Force
+        break
+    } catch {
+        if ($i -eq $maxAttempts) { Report "failed" "download/swap failed after $maxAttempts attempts: $_"; throw }
+        Write-Host "[install] download/swap attempt $i failed ($_), retrying in $($i)s..."
+        Start-Sleep -Seconds $i
+    }
+}
 $expected = ((Invoke-WebRequest -Uri $ShaUrl -UseBasicParsing).Content -split '\s+')[0].ToLower()
 $actual   = (Get-FileHash $BinPath -Algorithm SHA256).Hash.ToLower()
 if ($expected -and $actual -ne $expected) {
