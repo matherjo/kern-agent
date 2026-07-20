@@ -21,6 +21,14 @@ $ErrorActionPreference = "Stop"
 $Arch    = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
 $Version = "unknown"
 
+# No native win-arm64 build exists yet -- cryptography has no prebuilt wheel for
+# native ARM64 Windows Python and falls back to a Rust/OpenSSL source build that
+# fails on GitHub's windows-11-arm runner (hit live 2026-07-20, cv/427). Windows
+# 11 on ARM ships with transparent x64 emulation, so ARM64 hosts download and run
+# the working x64 binary instead of 404ing. Telemetry still reports the real
+# host arch ($Arch); only the download target changes.
+$DownloadArch = if ($Arch -eq "arm64") { "x64" } else { $Arch }
+
 function Report([string]$status, [string]$detail) {
     # Best-effort install telemetry (P1d endpoint). Never fails the install.
     try {
@@ -31,11 +39,15 @@ function Report([string]$status, [string]$detail) {
 }
 
 # -- 1. Architecture ---------------------------------------------------------
-Write-Host "[install] architecture: win-$Arch"
+if ($DownloadArch -ne $Arch) {
+    Write-Host "[install] architecture: win-$Arch (no native build yet -- using win-$DownloadArch via x64 emulation)"
+} else {
+    Write-Host "[install] architecture: win-$Arch"
+}
 $InstallDir = Join-Path $env:LOCALAPPDATA "KERN"
 $BinPath    = Join-Path $InstallDir "kern-agent.exe"
-$BinUrl     = "$BaseUrl/kern-agent-win-$Arch.exe"
-$ShaUrl     = "$BaseUrl/kern-agent-win-$Arch.sha256"
+$BinUrl     = "$BaseUrl/kern-agent-win-$DownloadArch.exe"
+$ShaUrl     = "$BaseUrl/kern-agent-win-$DownloadArch.sha256"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
 # -- 2. Download + verify hash ----------------------------------------------
