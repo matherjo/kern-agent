@@ -4,13 +4,17 @@ name: build-agent
 # happens here in CI, never on the client (see decision cv/397 and vault
 # KERN_Local_Agent_Distribution_Architecture_2026-07-18.md).
 #
-# Linux (x64 + arm64) + macOS (Intel + Apple Silicon) + Windows x64 build on
-# GitHub's hosted runners (ubuntu-24.04-arm is a first-party free runner, no
-# procurement needed, unlike win-arm64 below). Windows ARM64 needs a dedicated
-# arm64 runner (Phase 0) or a local build in the VMware Fusion Win11-ARM64 VM;
-# its matrix row is left ready to switch on. Signing is gated on the
-# WINDOWS_CODESIGN_* secrets (Phase 0 cert); until then the jobs still
-# produce unsigned artifacts.
+# Linux (x64 + arm64) + macOS (Intel + Apple Silicon) + Windows (x64 + arm64)
+# all build on GitHub's hosted runners -- windows-11-arm is now a first-party
+# free runner, same as ubuntu-24.04-arm, no procurement needed. Signing is
+# gated on the WINDOWS_CODESIGN_* secrets (Phase 0 cert); until then the jobs
+# still produce unsigned artifacts.
+#
+# win-arm64 added 2026-07-20 (id:275): the E2E install test bench
+# (VMware Fusion Win11-ARM64 VM, Apple Silicon host) is itself ARM64 Windows,
+# and hit a real 404 trying to install the never-built win-arm64 binary --
+# windows.ps1 auto-detects the host architecture and requests that exact
+# asset name. Same root cause and same fix shape as linux-arm64 below.
 #
 # linux-arm64 added 2026-07-19 (id:275): the E2E install test bench
 # (kern-test-linux, UTM, Apple Silicon host) is itself an ARM64 Linux
@@ -34,7 +38,7 @@ jobs:
           - { name: linux-arm64, os: ubuntu-24.04-arm,  ext: "" }
           - { name: macos-arm64, os: macos-latest,      ext: "" }   # Apple Silicon
           - { name: win-x64,     os: windows-latest,    ext: ".exe" }
-          # - { name: win-arm64, os: windows-11-arm, ext: ".exe" }  # enable with the Phase-0 arm64 runner
+          - { name: win-arm64,   os: windows-11-arm,    ext: ".exe" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
