@@ -1,0 +1,14 @@
+KERN Agent Installer: before you run it
+
+Windows will show a blue "Windows protected your PC" screen the first time
+you open KERN-Agent-Setup.exe. This is expected: KERN's installer is still
+going through Microsoft's developer verification review (we apply for full
+certification once we're past early revenue).
+
+To continue: click "More info", then click "Run anyway".
+
+The installer will then ask you to paste your KERN token (from your
+onboarding email) and finish the install on its own.
+
+If anything else looks different or wrong, stop and contact KERN support
+before continuing.

@@ -173,20 +173,30 @@ jobs:
         shell: pwsh
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "installer\windows\kern-agent-setup.iss"
+      - name: Zip installer + read-first note
+        # A bare .exe download also trips browser-level "this file can harm
+        # your device" warnings on top of SmartScreen, and stranded prose on
+        # the install page is easy to forget by the time the user is back in
+        # File Explorer. Bundling a plain-text readme in the same zip means
+        # the click-through instructions travel with the file itself.
+        shell: pwsh
+        run: |
+          Copy-Item "installer\windows\0-READ-FIRST.txt" "installer\windows\Output\0-READ-FIRST.txt"
+          Compress-Archive -Path "installer\windows\Output\KERN-Agent-Setup.exe","installer\windows\Output\0-READ-FIRST.txt" -DestinationPath "installer\windows\Output\KERN-Agent-Setup.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: KERN-Agent-Setup
-          path: installer/windows/Output/KERN-Agent-Setup.exe
+          path: installer/windows/Output/KERN-Agent-Setup.zip
 
   build-installer-mac:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build + zip AppleScript installer app
+      - name: Build + zip AppleScript installer app + read-first note
         run: |
           cd installer/macos
           osacompile -o "KERN Agent Installer.app" "KERN Agent Installer.applescript"
-          zip -r "KERN-Agent-Installer-macOS.zip" "KERN Agent Installer.app"
+          zip -r "KERN-Agent-Installer-macOS.zip" "KERN Agent Installer.app" "0-READ-FIRST.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: KERN-Agent-Installer-macOS
