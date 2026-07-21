@@ -1,16 +1,28 @@
-KERN Agent Installer: before you open it
+KERN Agent Installer: read this BEFORE double-clicking
 
-macOS will say "KERN Agent Installer cannot be opened" the first time you
-try. This is expected: KERN's installer is still going through Apple's
-developer verification review (we apply for full certification once we're
-past early revenue).
+When you open "KERN Agent Installer (click Done, not Trash)," macOS will show a dialog saying
+Apple could not verify it is free of malware. This is expected: KERN's
+installer is still going through Apple's developer verification review
+(we apply for full certification once we're past early revenue).
 
-To continue: open System Settings > Privacy & Security, scroll to the
-bottom, click "Open Anyway" next to the KERN Agent Installer message, then
-confirm "Open Anyway" once more.
+That dialog gives you two buttons: "Done" and "Move to Trash."
 
-The installer will then ask you to paste your KERN token (from your
-onboarding email) and finish the install on its own.
+  -> Click "Done." Do NOT click "Move to Trash" -- that deletes the app.
+
+Nothing has opened yet. Now do this:
+
+  1. Open System Settings > Privacy & Security
+  2. Scroll down to the Security section near the bottom
+  3. You'll see a line naming this app, blocked to protect your Mac, with
+     an "Open Anyway" button next to it. Click it.
+  4. macOS will ask for YOUR MAC LOGIN PASSWORD to confirm. This is normal,
+     it's macOS's own OK button, not something KERN sees or stores.
+  5. The installer will now open and ask you to paste your KERN token
+     (from your onboarding email).
+
+Note: the "Open Anyway" button only stays available for about an hour
+after step 1. If you wait longer than that, just double-click the
+installer again to restart the clock.
 
 If anything else looks different or wrong, stop and contact KERN support
 before continuing.

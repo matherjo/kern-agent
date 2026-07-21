@@ -193,10 +193,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build + zip AppleScript installer app + read-first note
+        # App name is deliberately the instruction, not just a label: Gatekeeper's
+        # own dialog quotes the app's name verbatim ("Apple could not verify
+        # 'X' is free of malware..."), so this is the one piece of guidance
+        # guaranteed to be read -- nobody reads bundled readmes, same as EULAs
+        # (JM finding, 2026-07-21).
         run: |
           cd installer/macos
-          osacompile -o "KERN Agent Installer.app" "KERN Agent Installer.applescript"
-          zip -r "KERN-Agent-Installer-macOS.zip" "KERN Agent Installer.app" "0-READ-FIRST.txt"
+          APP_NAME="KERN Agent Installer (click Done, not Trash)"
+          osacompile -o "$APP_NAME.app" "KERN Agent Installer.applescript"
+          zip -r "KERN-Agent-Installer-macOS.zip" "$APP_NAME.app" "0-READ-FIRST.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: KERN-Agent-Installer-macOS
