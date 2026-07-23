@@ -117,6 +117,12 @@ jobs:
   build-macos-x64:
     continue-on-error: true
     runs-on: [self-hosted, i7-brain, macOS, X64]
+    env:
+      # setup-python's tool-cache install script defaults to /Users/runner
+      # (the GitHub-hosted macOS image's fixed user) when RUNNER_TOOL_CACHE
+      # isn't in the job's own env -- the runner's own .env file doesn't
+      # reach this specific step's install script, so set it explicitly here.
+      RUNNER_TOOL_CACHE: /Users/jonathanmather/actions-runner-kern-agent/_tool
     steps:
       - uses: actions/checkout@v4
 
