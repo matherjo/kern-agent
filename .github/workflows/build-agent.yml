@@ -108,12 +108,15 @@ jobs:
             dist/kern-agent-${{ matrix.name }}${{ matrix.ext }}
             dist/kern-agent-${{ matrix.name }}.sha256
 
-  # macos-x64 (Intel) runners are scarce/deprecated on GitHub-hosted infra and can queue
-  # indefinitely. Kept as a separate best-effort job so a stuck runner here never blocks
-  # the release job, which only needs the 4 platforms above.
+  # Self-hosted on i7-brain (real Intel Mac hardware, no queue) as of 2026-07-23 --
+  # GitHub-hosted macos-13 runners are scarce/deprecated and could queue
+  # indefinitely, and macOS-runner minutes cost 10x against the Actions free
+  # quota (the same multiplier that contributed to kern-vps's billing block).
+  # Kept as a separate best-effort job so a runner hiccup here never blocks
+  # the release job, which only needs the 4 GitHub-hosted platforms above.
   build-macos-x64:
     continue-on-error: true
-    runs-on: macos-13
+    runs-on: [self-hosted, i7-brain, macOS, X64]
     steps:
       - uses: actions/checkout@v4
 
@@ -162,9 +165,10 @@ jobs:
   # Double-click installers (id: clickable-installer, JM directive 2026-07-21):
   # thin GUI wrappers around the existing windows.ps1/macos.sh bootstraps, not
   # a reimplementation. Unsigned (Phase 0) -- SmartScreen/Gatekeeper will warn
-  # once, documented on the install page. Both toolchains (Inno Setup on
-  # windows-latest, osacompile on macos-latest) ship preinstalled on GitHub's
-  # hosted runner images, no extra provisioning.
+  # once, documented on the install page. Inno Setup ships preinstalled on
+  # GitHub's windows-latest image, no extra provisioning. osacompile is a
+  # native macOS tool -- the mac installer job runs on i7-brain (below)
+  # instead, same 10x-multiplier rationale as build-macos-x64.
   build-installer-windows:
     runs-on: windows-latest
     steps:
@@ -189,7 +193,7 @@ jobs:
           path: installer/windows/Output/KERN-Agent-Setup.zip
 
   build-installer-mac:
-    runs-on: macos-latest
+    runs-on: [self-hosted, i7-brain, macOS, X64]
     steps:
       - uses: actions/checkout@v4
       - name: Build + zip AppleScript installer app + read-first note
