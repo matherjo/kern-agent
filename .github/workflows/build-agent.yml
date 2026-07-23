@@ -117,28 +117,30 @@ jobs:
   build-macos-x64:
     continue-on-error: true
     runs-on: [self-hosted, i7-brain, macOS, X64]
-    env:
-      # setup-python's tool-cache install script defaults to /Users/runner
-      # (the GitHub-hosted macOS image's fixed user) when RUNNER_TOOL_CACHE
-      # isn't in the job's own env -- the runner's own .env file doesn't
-      # reach this specific step's install script, so set it explicitly here.
-      RUNNER_TOOL_CACHE: /Users/jonathanmather/actions-runner-kern-agent/_tool
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      # actions/setup-python's macOS install script assumes GitHub-hosted
+      # image conventions (writes to /Users/runner, shells out to sudo with
+      # no terminal) that don't hold on a real self-hosted Mac -- i7-brain
+      # already has a real Python 3.12 install at this fixed path, so skip
+      # setup-python's download/install step and build a venv directly
+      # against it instead (Homebrew's 3.12 is externally-managed -- a bare
+      # pip install would fail PEP 668 anyway; per KERN convention, never
+      # pip install into system/framework Python).
+      - name: Create venv
+        shell: bash
+        run: /usr/local/opt/python@3.12/bin/python3.12 -m venv .venv
 
       - name: Install deps
         shell: bash
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install -r requirements.txt
 
       - name: Freeze (PyInstaller onefile)
         shell: bash
-        run: python build.py --onefile
+        run: .venv/bin/python build.py --onefile
 
       - name: Self-test the binary
         shell: bash
@@ -147,7 +149,7 @@ jobs:
       - name: Compute SHA256 (cross-platform)
         shell: bash
         run: |
-          python - <<'PY'
+          .venv/bin/python - <<'PY'
           import hashlib, pathlib
           binp = pathlib.Path("dist") / "kern-agent"
           h = hashlib.sha256(binp.read_bytes()).hexdigest()
